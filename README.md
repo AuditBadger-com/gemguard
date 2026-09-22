@@ -180,8 +180,8 @@ source "http://gemguard.internal:9292"
 
 ## Tech Stack
 
-- **Ruby**: 3.4.8
-- **Rails**: 8.1.1
+- **Ruby**: 4.0.7
+- **Rails**: 8.1.3.1
 - **Database**: SQLite3
 - **Frontend**: Tailwind CSS, Hotwire (Turbo + Stimulus), esbuild
 - **Deployment**: Docker, Kamal
@@ -286,7 +286,7 @@ Jobs are configured in `config/recurring.yml`.
 
 ### Prerequisites
 
-- Ruby 3.4.8
+- Ruby 4.0.7
 - Node.js 25.2.1
 - Yarn
 

@@ -1,5 +1,5 @@
 class LockfileImporter
-  Result = Struct.new(:imported, :existing, :queued, keyword_init: true)
+  Result = Struct.new(:imported, :existing, :queued)
 
   def self.import(content)
     new(content).import
