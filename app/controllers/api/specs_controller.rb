@@ -35,14 +35,14 @@ module Api
       sync_success = false
 
       begin
-        SyncSpecsJob.perform_now(type: type)
-        sync_success = true
+        sync_success = SyncSpecsJob.perform_now(type: type) == true
       rescue => e
         Rails.logger.error("SpecsController: Sync failed: #{e.message}")
       end
 
       # Prefer serving local file (even if stale) over proxying
       # This ensures offline operation works with cached data
+      RegenerateFilteredSpecsJob.perform_now(type: type) unless File.exist?(filtered_path)
       if File.exist?(filtered_path)
         serve_file(filtered_path, filename, stale: !sync_success)
       else
@@ -53,6 +53,7 @@ module Api
 
     def serve_file(path, filename, stale: false)
       etag = Digest::MD5.file(path).hexdigest
+      set_cache_headers(File.mtime(path), etag)
 
       # Handle conditional GET - return 304 if content unchanged
       if request.headers["If-None-Match"] == %("#{etag}")
@@ -61,7 +62,6 @@ module Api
       end
 
       AuditLog.log_spec_request(request: request, spec_type: filename)
-      set_cache_headers(File.mtime(path), etag)
 
       # Indicate when serving stale data (upstream unavailable)
       if stale
@@ -93,7 +93,7 @@ module Api
       filtered_body = filter_specs(body)
 
       AuditLog.log_spec_request(request: request, spec_type: filename)
-      set_cache_headers(Time.current)
+      set_cache_headers(Time.current, Digest::MD5.hexdigest(filtered_body))
       send_data filtered_body, type: "application/x-gzip", disposition: "inline"
     end
 
@@ -102,30 +102,7 @@ module Api
       specs = RubygemsClient.parse_specs(gzipped_data)
       return build_empty_specs if specs.empty?
 
-      # Build BLOCKED set - gems explicitly blocked
-      blocked_set = GemVersion.blocked
-        .joins(:gem_package)
-        .pluck("gem_packages.name", :version, :platform)
-        .to_set
-
-      # Build ACTIVE QUARANTINE set - gems still in quarantine period
-      quarantined_set = QuarantinedVersion.active
-        .pluck(:name, :version, :platform)
-        .to_set
-
-      # Exclude blocked and actively quarantined gems
-      # Unknown gems pass through - we only block what we know about
-      excluded_set = blocked_set | quarantined_set
-
-      filtered_specs = specs.reject do |name, version, platform|
-        platform_str = platform.to_s.presence || "ruby"
-        excluded_set.include?([name, version.to_s, platform_str])
-      end
-
-      excluded_count = specs.size - filtered_specs.size
-      if excluded_count > 0
-        Rails.logger.info("SpecsController: Excluded #{excluded_count} versions (blocked/quarantined)")
-      end
+      filtered_specs = AvailabilityPolicy.new.filter_specs(specs)
 
       # Re-gzip and return
       io = StringIO.new
@@ -156,10 +133,7 @@ module Api
     end
 
     def upstream_headers
-      headers = {"User-Agent" => "GemGuard/1.0"}
-      headers["If-Modified-Since"] = request.headers["If-Modified-Since"] if request.headers["If-Modified-Since"]
-      headers["If-None-Match"] = request.headers["If-None-Match"] if request.headers["If-None-Match"]
-      headers
+      {"User-Agent" => "GemGuard/1.0"}
     end
 
     def fresh_cache?(path)
@@ -175,7 +149,7 @@ module Api
     end
 
     def filtered_specs_path
-      Rails.root.join("storage", "specs")
+      ProxyStorage.path("specs")
     end
   end
 end

@@ -10,7 +10,7 @@ class CompactIndexServiceTest < ActiveSupport::TestCase
     WebMock.disable_net_connect!(allow_localhost: true)
     @service = CompactIndexService.new
     @storage_path = CompactIndexService.storage_path
-    @legacy_specs_path = Rails.root.join("storage", "specs", "raw")
+    @legacy_specs_path = ProxyStorage.path("specs", "raw")
     FileUtils.rm_rf(@storage_path)
     FileUtils.rm_rf(@legacy_specs_path)
 
@@ -63,7 +63,7 @@ class CompactIndexServiceTest < ActiveSupport::TestCase
     @service.sync_versions
 
     content = File.read(@storage_path.join("versions"))
-    assert_match(/^rails 7\.0\.0,7\.2\.0 [a-f0-9]+\nnokogiri /, content)
+    assert_match(/^rails 7\.0\.0,7\.2\.0 \nnokogiri /, content)
   end
 
   test "sync_versions quarantines newly appearing compact index versions before filtering" do
@@ -130,8 +130,10 @@ class CompactIndexServiceTest < ActiveSupport::TestCase
 
   test "sync_versions updates checksum to match filtered info content" do
     create(:quarantined_version, name: "rails", version: "7.1.0", platform: "ruby")
+    FileUtils.mkdir_p(CompactIndexService.raw_storage_path.join("info"))
+    File.write(CompactIndexService.raw_storage_path.join("info", "rails"), @info_content)
+    @versions_content = @versions_content.sub("abc123", Digest::MD5.hexdigest(@info_content))
     stub_versions_request
-    stub_info_request("rails")
 
     @service.sync_versions
 

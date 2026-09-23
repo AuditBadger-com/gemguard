@@ -15,6 +15,7 @@ module Admin
       @quarantine_rule = QuarantineRule.new(quarantine_rule_params)
 
       if @quarantine_rule.save
+        AuditLog.log_admin(action: "rule_create", gem_name: @quarantine_rule.gem_package&.name || "all", version: @quarantine_rule.id.to_s, request: request)
         redirect_to admin_quarantine_rules_path, notice: "Quarantine rule created successfully."
       else
         @gem_packages = GemPackage.order(:name)
@@ -28,6 +29,7 @@ module Admin
 
     def update
       if @quarantine_rule.update(quarantine_rule_params)
+        AuditLog.log_admin(action: "rule_update", gem_name: @quarantine_rule.gem_package&.name || "all", version: @quarantine_rule.id.to_s, request: request)
         redirect_to admin_quarantine_rules_path, notice: "Quarantine rule updated successfully."
       else
         @gem_packages = GemPackage.order(:name)
@@ -37,6 +39,7 @@ module Admin
 
     def destroy
       @quarantine_rule.destroy
+      AuditLog.log_admin(action: "rule_delete", gem_name: @quarantine_rule.gem_package&.name || "all", version: @quarantine_rule.id.to_s, request: request)
       redirect_to admin_quarantine_rules_path, notice: "Quarantine rule deleted."
     end
 

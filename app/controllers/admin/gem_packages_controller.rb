@@ -42,19 +42,8 @@ module Admin
     def approve_version
       @gem_package = GemPackage.find(params[:id])
       @version = @gem_package.versions.find(params[:version_id])
-      @version.update!(status: :approved)
-
-      # The quarantine table is the source of truth for what the resolver must
-      # hide right now. Approval has to remove that row, not just flip status.
-      QuarantinedVersion.where(
-        name: @gem_package.name,
-        version: @version.version,
-        platform: @version.platform
-      ).destroy_all
-
-      # Explicitly invalidate compact index info (destroy_all triggers callbacks,
-      # but we ensure info file is cleared for immediate visibility)
-      invalidate_compact_index_info(@gem_package.name)
+      @version.approve!
+      AuditLog.log_admin(action: "approve", gem_name: @gem_package.name, version: @version.version, request: request)
 
       redirect_to admin_gem_package_path(@gem_package), notice: "Version #{@version.version} approved"
     end
@@ -62,25 +51,8 @@ module Admin
     def block_version
       @gem_package = GemPackage.find(params[:id])
       @version = @gem_package.versions.find(params[:version_id])
-      @version.update!(status: :blocked)
-
-      # Blocking also inserts/retains a quarantine row so both legacy specs and
-      # compact index hide the version immediately.
-      qv = QuarantinedVersion.find_or_initialize_by(
-        name: @gem_package.name,
-        version: @version.version,
-        platform: @version.platform
-      )
-
-      if qv.new_record?
-        # New record - save will trigger callbacks for specs regeneration
-        qv.first_seen_at = Time.current
-        qv.save!
-      else
-        # Already exists - callbacks won't fire, so manually trigger regeneration
-        regenerate_specs
-        invalidate_compact_index_info(@gem_package.name)
-      end
+      @version.block!
+      AuditLog.log_admin(action: "block", gem_name: @gem_package.name, version: @version.version, request: request)
 
       redirect_to admin_gem_package_path(@gem_package), notice: "Version #{@version.version} blocked"
     end
@@ -103,16 +75,6 @@ module Admin
 
       # Also sync compact index versions
       SyncCompactIndexJob.perform_later(type: :versions)
-    end
-
-    def invalidate_compact_index_info(gem_name)
-      info_path = Rails.root.join("storage", "compact_index", "info", gem_name)
-      etag_path = "#{info_path}.etag"
-
-      FileUtils.rm_f(info_path)
-      FileUtils.rm_f(etag_path)
-
-      Rails.logger.info("GemPackagesController: Invalidated compact index info for #{gem_name}")
     end
   end
 end

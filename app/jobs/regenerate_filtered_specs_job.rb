@@ -2,7 +2,7 @@ class RegenerateFilteredSpecsJob < ApplicationJob
   queue_as :default
 
   # Limit to one concurrent job per spec type to avoid race conditions
-  # If a job with the same type is already running/queued, this one is discarded
+  # Conflicting jobs wait; callers batch invalidations to avoid redundant work.
   limits_concurrency to: 1, key: ->(options = {}) { options[:type] || options["type"] || :all }
 
   SPEC_TYPES = {
@@ -15,17 +15,19 @@ class RegenerateFilteredSpecsJob < ApplicationJob
     type = (options[:type] || options["type"] || :all).to_sym
     Rails.logger.info("RegenerateFilteredSpecsJob: Regenerating #{type} specs")
 
-    raw_path = raw_specs_path.join(SPEC_TYPES[type])
-    unless File.exist?(raw_path)
-      Rails.logger.warn("RegenerateFilteredSpecsJob: No raw specs found at #{raw_path}")
-      return
+    ResolverMetadataInvalidator.synchronize do
+      raw_path = raw_specs_path.join(SPEC_TYPES[type])
+      unless File.exist?(raw_path)
+        Rails.logger.warn("RegenerateFilteredSpecsJob: No raw specs found at #{raw_path}")
+        return
+      end
+
+      raw_data = File.binread(raw_path)
+      current_specs = parse_specs(raw_data)
+
+      build_filtered_specs(type, current_specs)
+      Rails.logger.info("RegenerateFilteredSpecsJob: Completed regeneration for #{type}")
     end
-
-    raw_data = File.binread(raw_path)
-    current_specs = parse_specs(raw_data)
-
-    build_filtered_specs(type, current_specs)
-    Rails.logger.info("RegenerateFilteredSpecsJob: Completed regeneration for #{type}")
   end
 
   private
@@ -35,23 +37,7 @@ class RegenerateFilteredSpecsJob < ApplicationJob
   end
 
   def build_filtered_specs(type, current_specs)
-    # Get active quarantined versions as a set for fast lookup
-    quarantined_set = QuarantinedVersion.active.pluck(:name, :version, :platform).to_set
-
-    # Get blocked versions from GemVersion
-    blocked_set = GemVersion.blocked
-      .joins(:gem_package)
-      .pluck("gem_packages.name", :version, :platform)
-      .to_set
-
-    # Combine both sets - exclude quarantined AND blocked
-    excluded_set = quarantined_set | blocked_set
-
-    # Filter out excluded versions
-    filtered_specs = current_specs.reject do |name, version, platform|
-      platform_str = platform.to_s.presence || "ruby"
-      excluded_set.include?([name, version.to_s, platform_str])
-    end
+    filtered_specs = AvailabilityPolicy.new.filter_specs(current_specs)
 
     removed_count = current_specs.size - filtered_specs.size
     Rails.logger.info("RegenerateFilteredSpecsJob: Filtered #{removed_count} versions from specs")
@@ -74,21 +60,14 @@ class RegenerateFilteredSpecsJob < ApplicationJob
   end
 
   def atomic_write(path, data)
-    FileUtils.mkdir_p(File.dirname(path))
-    temp_path = "#{path}.tmp.#{Process.pid}"
-
-    File.binwrite(temp_path, data)
-    File.rename(temp_path, path)
-  rescue => e
-    File.delete(temp_path) if File.exist?(temp_path)
-    raise e
+    AtomicFile.write(path, data)
   end
 
   def raw_specs_path
-    Rails.root.join("storage", "specs", "raw")
+    ProxyStorage.path("specs", "raw")
   end
 
   def filtered_specs_path
-    Rails.root.join("storage", "specs")
+    ProxyStorage.path("specs")
   end
 end

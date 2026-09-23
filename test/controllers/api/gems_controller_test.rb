@@ -7,7 +7,7 @@ class Api::GemsControllerTest < ActionDispatch::IntegrationTest
 
   setup do
     WebMock.disable_net_connect!(allow_localhost: true)
-    @gems_path = Rails.root.join("storage", "gems")
+    @gems_path = ProxyStorage.path("gems")
     FileUtils.mkdir_p(@gems_path)
 
     @gem_package = create(:gem_package, name: "rails")
@@ -140,6 +140,52 @@ class Api::GemsControllerTest < ActionDispatch::IntegrationTest
     get "/gems/activerecord-import-1.0.0.gem"
 
     assert_response :success
+  end
+
+  test "checksum mismatch returns 502 without publishing a cache entry" do
+    version = create(:gem_version, :approved, gem_package: @gem_package, version: "1.0.0", checksum: Digest::SHA256.hexdigest("expected"))
+    stub_request(:get, "https://rubygems.org/gems/rails-1.0.0.gem").to_return(body: "corrupted")
+    get "/gems/rails-1.0.0.gem"
+    assert_response :bad_gateway
+    refute File.exist?(@gems_path.join("rails-1.0.0.gem"))
+    assert_nil version.reload.cached_at
+  end
+
+  test "complete cached gem works offline and corrupt cache is rejected" do
+    body = "verified gem"
+    version = create(:gem_version, :approved, gem_package: @gem_package, version: "1.0.0", checksum: Digest::SHA256.hexdigest(body))
+    stub_request(:get, "https://rubygems.org/gems/rails-1.0.0.gem").to_return(body: body)
+    get "/gems/rails-1.0.0.gem"
+    assert_response :success
+    assert_equal body, response.body
+    assert version.reload.cached?
+    stub_request(:get, "https://rubygems.org/gems/rails-1.0.0.gem").to_return(status: 503)
+    get "/gems/rails-1.0.0.gem"
+    assert_response :success
+    File.binwrite(@gems_path.join("rails-1.0.0.gem"), "partial")
+    get "/gems/rails-1.0.0.gem"
+    assert_response :bad_gateway
+  end
+
+  test "cache disabled still verifies downloads without retaining files" do
+    Setting.set(:cache_gems, false)
+    create(:gem_version, :approved, gem_package: @gem_package, version: "1.0.0", checksum: Digest::SHA256.hexdigest("gem"))
+    stub_request(:get, "https://rubygems.org/gems/rails-1.0.0.gem").to_return(body: "gem")
+    get "/gems/rails-1.0.0.gem"
+    assert_response :success
+    assert_equal "gem", response.body
+    refute File.exist?(@gems_path.join("rails-1.0.0.gem"))
+    stub_request(:get, "https://rubygems.org/gems/rails-1.0.0.gem").to_return(body: "wrong")
+    get "/gems/rails-1.0.0.gem"
+    assert_response :bad_gateway
+  end
+
+  test "native platform with a numeric suffix resolves the correct artifact" do
+    create(:gem_version, :approved, gem_package: @gem_package, version: "1.0.0", platform: "arm64-darwin-23")
+    stub_request(:get, "https://rubygems.org/gems/rails-1.0.0-arm64-darwin-23.gem").to_return(body: "native")
+    get "/gems/rails-1.0.0-arm64-darwin-23.gem"
+    assert_response :success
+    assert_equal "native", response.body
   end
 
   private

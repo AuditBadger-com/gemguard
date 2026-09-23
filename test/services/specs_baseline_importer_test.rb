@@ -4,8 +4,8 @@ require "webmock/minitest"
 class SpecsBaselineImporterTest < ActiveSupport::TestCase
   setup do
     WebMock.disable_net_connect!(allow_localhost: true)
-    @raw_specs_path = Rails.root.join("storage", "specs", "raw")
-    @filtered_specs_path = Rails.root.join("storage", "specs")
+    @raw_specs_path = ProxyStorage.path("specs", "raw")
+    @filtered_specs_path = ProxyStorage.path("specs")
     FileUtils.rm_rf(@raw_specs_path)
     FileUtils.rm_rf(@filtered_specs_path)
 

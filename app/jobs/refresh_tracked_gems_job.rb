@@ -11,9 +11,11 @@ class RefreshTrackedGemsJob < ApplicationJob
 
     # Only refresh gems that have been explicitly tracked (downloaded by the organization)
     # This excludes gems from baseline/dump imports that haven't been used
-    GemPackage.tracked.find_each do |gem_package|
-      tracked_count += 1
-      new_versions_count += refresh_gem(gem_package)
+    ResolverMetadataInvalidator.batch do
+      GemPackage.tracked.find_each do |gem_package|
+        tracked_count += 1
+        new_versions_count += refresh_gem(gem_package)
+      end
     end
 
     Rails.logger.info("RefreshTrackedGemsJob: Checked #{tracked_count} tracked gems, found #{new_versions_count} new versions")
@@ -51,6 +53,7 @@ class RefreshTrackedGemsJob < ApplicationJob
       gem_package.versions.create!(
         version: version,
         platform: platform,
+        checksum: version_info["sha"],
         published_at: published_at,
         first_seen_at: Time.current,
         status: status
@@ -78,7 +81,7 @@ class RefreshTrackedGemsJob < ApplicationJob
 
   def fetch_versions(gem_name)
     response = HTTParty.get(
-      "https://rubygems.org/api/v1/versions/#{gem_name}.json",
+      "#{Setting.upstream_source}/api/v1/versions/#{gem_name}.json",
       timeout: 10,
       headers: {"User-Agent" => "GemGuard/1.0"}
     )

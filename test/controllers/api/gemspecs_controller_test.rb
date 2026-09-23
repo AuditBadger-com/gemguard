@@ -119,6 +119,18 @@ class Api::GemspecsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  test "uncached gemspec requests are audited and do not leave temporary files" do
+    Setting.set(:cache_gems, false)
+    create(:gem_version, :approved, gem_package: @gem_package, version: "1.0.0")
+    stub_request(:get, "https://rubygems.org/quick/Marshal.4.8/rails-1.0.0.gemspec.rz").to_return(body: "gemspec content")
+    assert_difference "AuditLog.where(action: 'gemspec_request').count", 1 do
+      get "/quick/Marshal.4.8/rails-1.0.0.gemspec.rz"
+    end
+    assert_response :success
+    assert_equal "gemspec content", response.body
+    refute File.exist?(Rails.root.join("tmp", "gemspecs", "rails-1.0.0.gemspec.rz"))
+  end
+
   private
 
   def create_gemspec_file(filename)

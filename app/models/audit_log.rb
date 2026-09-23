@@ -9,6 +9,11 @@ class AuditLog < ApplicationRecord
   scope :spec_requests, -> { where(action: "spec_request") }
   scope :compact_index_requests, -> { where(action: "compact_index_request") }
 
+  def self.log_admin(action:, gem_name:, request:, version: nil)
+    create!(action: action, gem_name: gem_name, version: version,
+      ip_address: request.remote_ip, user_agent: request.user_agent, requested_at: Time.current)
+  end
+
   def self.log_download(gem_name:, version:, request:)
     create!(
       gem_name: gem_name,

@@ -15,27 +15,30 @@ class LockfileImporter
     existing = 0
     gem_names = Set.new
 
-    gems.each do |name, version, platform|
-      gem_names << name
+    ResolverMetadataInvalidator.batch do
+      gems.each do |name, version, platform|
+        gem_names << name
 
-      gem_package = GemPackage.find_or_create_by!(name: name)
-      gem_version = gem_package.versions.find_or_initialize_by(
-        version: version,
-        platform: platform
-      )
+        gem_package = GemPackage.find_or_create_by!(name: name)
+        gem_package.track!
+        gem_version = gem_package.versions.find_or_initialize_by(
+          version: version,
+          platform: platform
+        )
 
-      if gem_version.new_record?
-        gem_version.status = :approved
-        gem_version.first_seen_at = Time.current
-        gem_version.save!
-        approve_existing_version(gem_version)
-        imported += 1
-      else
-        approve_existing_version(gem_version)
-        existing += 1
+        if gem_version.new_record?
+          gem_version.status = :approved
+          gem_version.first_seen_at = Time.current
+          gem_version.save!
+          approve_existing_version(gem_version)
+          imported += 1
+        else
+          approve_existing_version(gem_version)
+          existing += 1
+        end
+      rescue => e
+        Rails.logger.error("LockfileImporter error for #{name}: #{e.message}")
       end
-    rescue => e
-      Rails.logger.error("LockfileImporter error for #{name}: #{e.message}")
     end
 
     # Queue ONE background job to refresh all imported gems
@@ -49,12 +52,7 @@ class LockfileImporter
   def approve_existing_version(gem_version)
     return if gem_version.blocked?
 
-    gem_version.update!(status: :approved) unless gem_version.approved?
-    QuarantinedVersion.where(
-      name: gem_version.gem_name,
-      version: gem_version.version,
-      platform: gem_version.platform
-    ).destroy_all
+    gem_version.approve!
   end
 
   def parse_lockfile

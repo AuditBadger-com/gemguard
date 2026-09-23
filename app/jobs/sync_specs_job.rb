@@ -19,9 +19,6 @@ class SyncSpecsJob < ApplicationJob
     prerelease: "prerelease_specs.4.8.gz"
   }.freeze
 
-  # Grace period after baseline import to avoid false positives from RubyGems CDN differences
-  BASELINE_GRACE_PERIOD = 10.minutes
-
   def perform(options = {})
     type = (options[:type] || options["type"] || :all).to_sym
     Rails.logger.info("SyncSpecsJob: Starting sync for #{type}")
@@ -30,45 +27,41 @@ class SyncSpecsJob < ApplicationJob
     current_data = RubygemsClient.fetch_specs(type)
     unless current_data
       Rails.logger.error("SyncSpecsJob: Failed to fetch #{type} specs")
-      return
+      return false
     end
 
-    current_specs = parse_specs(current_data)
-    if current_specs.empty?
+    current_specs = RubygemsClient.parse_specs(current_data, strict: true)
+    if type == :all && current_specs.empty?
       Rails.logger.warn("SyncSpecsJob: Empty specs received for #{type}")
-      return
+      return false
     end
 
     Rails.logger.info("SyncSpecsJob: Downloaded #{current_specs.size} entries for #{type}")
 
-    # 2. Load previous specs and detect new versions
-    previous_specs = load_previous_specs(type)
+    ResolverMetadataInvalidator.synchronize do
+      # 2. Load previous specs and detect new versions
+      previous_specs = load_previous_specs(type)
 
-    if previous_specs.present?
-      new_versions = detect_new_versions(previous_specs, current_specs)
+      if previous_specs.nil?
+        Rails.logger.info("SyncSpecsJob: No previous specs found for #{type} (first sync or baseline)")
+      else
+        new_versions = detect_new_versions(previous_specs, current_specs)
 
-      if new_versions.any?
-        # Skip quarantine tracking during grace period after baseline import
-        # RubyGems CDN may have slight differences, causing false positives
-        if within_baseline_grace_period?
-          Rails.logger.info("SyncSpecsJob: Skipping quarantine tracking (within grace period after baseline import)")
-        else
-          # 3. Add new versions to quarantine
+        if new_versions.any?
           track_new_versions(new_versions)
           enqueue_metadata_refresh_for_tracked_gems(new_versions)
         end
       end
-    else
-      Rails.logger.info("SyncSpecsJob: No previous specs found for #{type} (first sync or baseline)")
+
+      # 4. Save raw specs (for next diff)
+      save_raw_specs(type, current_data)
+
+      # 5. Build and save filtered specs
+      build_filtered_specs(type, current_specs)
+
+      Rails.logger.info("SyncSpecsJob: Completed sync for #{type}")
+      true
     end
-
-    # 4. Save raw specs (for next diff)
-    save_raw_specs(type, current_data)
-
-    # 5. Build and save filtered specs
-    build_filtered_specs(type, current_specs)
-
-    Rails.logger.info("SyncSpecsJob: Completed sync for #{type}")
   end
 
   private
@@ -118,12 +111,12 @@ class SyncSpecsJob < ApplicationJob
     end
 
     # Bulk upsert - ignore duplicates (may already be tracked)
-    QuarantinedVersion.upsert_all(
+    QuarantinedVersion.insert_all(
       records,
       unique_by: [:name, :version, :platform]
     )
 
-    ResolverMetadataInvalidator.invalidate!(gem_names: versions.map(&:first).uniq, legacy: false)
+    ResolverMetadataInvalidator.invalidate!(gem_names: versions.map(&:first).uniq)
     Rails.logger.info("SyncSpecsJob: Added #{records.size} versions to quarantine")
   end
 
@@ -143,29 +136,7 @@ class SyncSpecsJob < ApplicationJob
   end
 
   def build_filtered_specs(type, current_specs)
-    # Get blocked versions from gem_versions table
-    blocked_set = GemVersion.blocked
-      .joins(:gem_package)
-      .pluck("gem_packages.name", :version, :platform)
-      .to_set
-
-    # Get actively quarantined versions
-    quarantined_set = QuarantinedVersion.active
-      .pluck(:name, :version, :platform)
-      .to_set
-
-    # Combine exclusion sets
-    excluded_set = blocked_set | quarantined_set
-
-    # Filter out excluded versions
-    filtered_specs = current_specs.reject do |name, version, platform|
-      excluded_set.include?([name, version.to_s, normalize_platform(platform)])
-    end
-
-    excluded_count = current_specs.size - filtered_specs.size
-    if excluded_count > 0
-      Rails.logger.info("SyncSpecsJob: Excluded #{excluded_count} versions (#{blocked_set.size} blocked, #{quarantined_set.size} quarantined)")
-    end
+    filtered_specs = AvailabilityPolicy.new.filter_specs(current_specs)
 
     # Build gzipped Marshal data
     filtered_data = build_gzipped_specs(filtered_specs)
@@ -185,35 +156,18 @@ class SyncSpecsJob < ApplicationJob
   end
 
   def atomic_write(path, data)
-    FileUtils.mkdir_p(File.dirname(path))
-    temp_path = "#{path}.tmp.#{Process.pid}"
-
-    File.binwrite(temp_path, data)
-    File.rename(temp_path, path)
-  rescue => e
-    FileUtils.rm_f(temp_path)
-    raise e
+    AtomicFile.write(path, data)
   end
 
   def normalize_platform(platform)
     platform.to_s.presence || "ruby"
   end
 
-  def within_baseline_grace_period?
-    baseline_imported_at = Setting.get(:baseline_imported_at)
-    return false unless baseline_imported_at
-
-    imported_at = Time.parse(baseline_imported_at)
-    Time.current < imported_at + BASELINE_GRACE_PERIOD
-  rescue ArgumentError
-    false
-  end
-
   def raw_specs_path
-    Rails.root.join("storage", "specs", "raw")
+    ProxyStorage.path("specs", "raw")
   end
 
   def filtered_specs_path
-    Rails.root.join("storage", "specs")
+    ProxyStorage.path("specs")
   end
 end

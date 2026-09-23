@@ -5,7 +5,7 @@ class Api::CompactIndexControllerTest < ActionDispatch::IntegrationTest
   setup do
     WebMock.disable_net_connect!(allow_localhost: true)
 
-    @storage_path = Rails.root.join("storage", "compact_index")
+    @storage_path = ProxyStorage.path("compact_index")
     FileUtils.rm_rf(@storage_path)
     FileUtils.mkdir_p(@storage_path)
     FileUtils.mkdir_p(@storage_path.join("info"))

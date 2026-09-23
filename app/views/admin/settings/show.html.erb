@@ -10,7 +10,7 @@
         <label class="label">
           <span class="label-text font-bold">Quarantine Period (hours)</span>
         </label>
-        <input type="number" name="quarantine_hours" value="<%= @settings[:quarantine_hours] %>" min="0" max="720" class="input input-bordered w-full max-w-xs" />
+        <input type="number" name="quarantine_hours" value="<%= @settings[:quarantine_hours] %>" min="0" max="8760" class="input input-bordered w-full max-w-xs" />
         <label class="label">
           <span class="label-text-alt text-base-content/70">
             New gem versions will be quarantined for this many hours before becoming available.
@@ -37,7 +37,7 @@
         <input type="url" name="upstream_source" value="<%= @settings[:upstream_source] %>" class="input input-bordered w-full max-w-md" />
         <label class="label">
           <span class="label-text-alt text-base-content/70">
-            The RubyGems server to proxy from. Default: https://rubygems.org
+            The RubyGems-compatible server to proxy from. Set before importing or caching gems; changing an existing installation's source is not supported.
           </span>
         </label>
       </div>
@@ -54,7 +54,7 @@
     <h2 class="card-title">Baseline Database</h2>
     <p class="text-sm text-base-content/70 mb-4">
       The baseline contains all gem versions that existed before GemGuard installation.
-      Only gems released after the baseline are quarantined.
+      Newly discovered versions are quarantined. Explicit blocks and quarantine rules also apply to baseline versions.
     </p>
 
     <% if Setting.baseline_imported? %>
@@ -98,7 +98,7 @@
         </div>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+      <div class="mb-4">
         <div class="card bg-primary/10 border-2 border-primary">
           <div class="card-body">
             <div class="flex items-center gap-2">
@@ -122,53 +122,9 @@
           </div>
         </div>
 
-        <div class="card bg-base-200">
-          <div class="card-body">
-            <h3 class="card-title text-lg">Full Dump</h3>
-            <p class="text-sm text-base-content/70 mb-4">
-              Import the official RubyGems.org database dump (~900MB). Includes accurate release dates for all gems.
-            </p>
-            <%= form_with url: import_baseline_admin_settings_path, method: :post do %>
-              <input type="hidden" name="source" value="rubygems_dump">
-              <button type="submit" class="btn btn-secondary btn-sm">
-                Import RubyGems Dump
-              </button>
-            <% end %>
-            <p class="text-xs text-base-content/50 mt-2">Takes 10-30 minutes</p>
-          </div>
-        </div>
-
-        <div class="card bg-base-200">
-          <div class="card-body">
-            <h3 class="card-title text-lg">CSV Baseline</h3>
-            <p class="text-sm text-base-content/70 mb-4">
-              Import a pre-built CSV baseline. Fastest option, but requires external baseline file.
-            </p>
-            <%= form_with url: import_baseline_admin_settings_path, method: :post do %>
-              <input type="hidden" name="source" value="csv">
-              <button type="submit" class="btn btn-ghost btn-sm">
-                Import CSV
-              </button>
-            <% end %>
-          </div>
-        </div>
       </div>
     <% end %>
 
-    <%= form_with url: admin_settings_path, method: :patch, class: "space-y-4" do |f| %>
-      <div class="form-control">
-        <label class="label">
-          <span class="label-text font-bold">CSV Baseline URL</span>
-        </label>
-        <input type="url" name="baseline_url" value="<%= @settings[:baseline_url] %>" class="input input-bordered w-full" />
-        <label class="label">
-          <span class="label-text-alt text-base-content/70">
-            URL for CSV baseline (used by Quick Start option).
-          </span>
-        </label>
-      </div>
-      <button type="submit" class="btn btn-sm btn-ghost">Update URL</button>
-    <% end %>
   </div>
 </div>
 
@@ -204,7 +160,7 @@
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
       <div>
         <h3 class="font-bold">Specs Cache</h3>
-        <% specs_path = Rails.root.join("storage", "specs") %>
+        <% specs_path = ProxyStorage.path("specs") %>
         <% if specs_path.exist? %>
           <p class="text-sm text-base-content/70">
             <%= Dir.glob(specs_path.join("*.gz")).count %> spec files
@@ -215,7 +171,7 @@
       </div>
       <div>
         <h3 class="font-bold">Gems Cache</h3>
-        <% gems_path = Rails.root.join("storage", "gems") %>
+        <% gems_path = ProxyStorage.path("gems") %>
         <% if gems_path.exist? %>
           <% gem_files = Dir.glob(gems_path.join("*.gem")) %>
           <p class="text-sm text-base-content/70">

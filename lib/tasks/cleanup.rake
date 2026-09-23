@@ -32,8 +32,8 @@ namespace :gemguard do
 
     puts ""
     puts "Storage:"
-    specs_size = dir_size(Rails.root.join("storage", "specs"))
-    gems_size = dir_size(Rails.root.join("storage", "gems"))
+    specs_size = dir_size(ProxyStorage.path("specs"))
+    gems_size = dir_size(ProxyStorage.path("gems"))
     puts "  Specs: #{format_bytes(specs_size)}"
     puts "  Gems: #{format_bytes(gems_size)}"
     puts "  Total: #{format_bytes(specs_size + gems_size)}"
@@ -58,7 +58,7 @@ namespace :gemguard do
 
     puts ""
     puts "Deleting specs files..."
-    FileUtils.rm_rf(Rails.root.join("storage", "specs"))
+    FileUtils.rm_rf(ProxyStorage.path("specs"))
     puts "  Done."
 
     puts ""

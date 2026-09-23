@@ -19,7 +19,7 @@ module Api
     # as /versions so the checksum and dependency payload stay consistent.
     def info
       gem_name = params[:name]
-      return head :bad_request if gem_name.blank?
+      return head :bad_request unless /\A[a-zA-Z0-9][a-zA-Z0-9_.-]*\z/.match?(gem_name.to_s)
 
       path, stale = ensure_info_file(gem_name)
       return head :not_found unless path && File.exist?(path)
@@ -55,14 +55,13 @@ module Api
 
     def serve_compact_index_file(path, stale: false)
       etag = Digest::MD5.file(path).hexdigest
+      set_cache_headers(path, etag)
 
       # Handle conditional GET - return 304 if content unchanged
       if request.headers["If-None-Match"] == %("#{etag}")
         head :not_modified
         return
       end
-
-      set_cache_headers(path, etag)
 
       if stale
         response.headers["X-GemGuard-Stale"] = "true"
@@ -86,7 +85,11 @@ module Api
         file_stale?(path)
       else
         # No file - sync synchronously, return stale=true if sync fails
-        !sync_versions_file
+        if CompactIndexService.regenerate_versions
+          true
+        else
+          !sync_versions_file
+        end
       end
     end
 
@@ -97,7 +100,7 @@ module Api
 
       if !File.exist?(info_path) || file_stale?(info_path)
         success = sync_info_file(gem_name)
-        stale = !success && File.exist?(info_path)
+        stale = (!success || success == :stale) && File.exist?(info_path)
       end
 
       path = File.exist?(info_path) ? info_path : nil

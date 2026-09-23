@@ -90,4 +90,32 @@ class Admin::SettingsControllerTest < ActionDispatch::IntegrationTest
     follow_redirect!
     assert_select ".alert-error", text: /already imported/
   end
+
+  test "unsupported baseline sources are rejected rather than silently ignored" do
+    %w[rubygems_dump csv].each do |source|
+      assert_no_enqueued_jobs(only: ImportSpecsBaselineJob) do
+        post import_baseline_admin_settings_path, params: {source: source, baseline_url: "https://example.test/baseline.csv"}
+      end
+      assert_redirected_to admin_settings_path
+      assert_match(/Only specs/, flash[:alert])
+    end
+    get admin_settings_path
+    assert_select "input[name='baseline_url']", count: 0
+    assert_select "input[name='source'][value='specs']", count: 1
+  end
+
+  test "invalid settings roll back the whole update" do
+    patch admin_settings_path, params: {quarantine_hours: "bad", cache_gems: "0"}
+    assert_redirected_to admin_settings_path
+    assert_equal 72, Setting.quarantine_hours
+    assert Setting.cache_gems?
+    refute AuditLog.exists?(action: "settings_update")
+  end
+
+  test "settings changes record the request actor information" do
+    patch admin_settings_path, params: {quarantine_hours: "96"}, headers: {"User-Agent" => "GemGuard test operator"}
+    log = AuditLog.find_by!(action: "settings_update")
+    assert_equal "GemGuard test operator", log.user_agent
+    assert log.ip_address.present?
+  end
 end

@@ -226,7 +226,7 @@ class SyncSpecsJobTest < ActiveJob::TestCase
     end
   end
 
-  test "skips quarantine tracking during grace period after baseline import" do
+  test "quarantines new versions immediately after baseline import" do
     # Simulate baseline just imported
     Setting.set(:baseline_imported_at, Time.current.iso8601)
 
@@ -242,8 +242,7 @@ class SyncSpecsJobTest < ActiveJob::TestCase
     stub_request(:get, "https://rubygems.org/specs.4.8.gz")
       .to_return(status: 200, body: gzipped_specs(current_specs))
 
-    # Should NOT add to quarantine during grace period
-    assert_no_difference "QuarantinedVersion.count" do
+    assert_difference "QuarantinedVersion.count", 1 do
       SyncSpecsJob.perform_now
     end
 
@@ -251,7 +250,7 @@ class SyncSpecsJobTest < ActiveJob::TestCase
     assert File.exist?(@specs_path.join("specs.4.8.gz"))
   end
 
-  test "tracks quarantine after grace period expires" do
+  test "tracks quarantine after baseline import" do
     # Simulate baseline imported 15 minutes ago
     Setting.set(:baseline_imported_at, 15.minutes.ago.iso8601)
 

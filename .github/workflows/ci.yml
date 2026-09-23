@@ -59,6 +59,14 @@ jobs:
         with:
           bundler-cache: true
 
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24.12.0'
+
+      - name: Enable pinned Yarn
+        run: corepack enable
+
       - name: Run tests
         env:
           RAILS_ENV: test
@@ -86,6 +94,14 @@ jobs:
         uses: ruby/setup-ruby@v1
         with:
           bundler-cache: true
+
+      - name: Set up Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24.12.0'
+
+      - name: Enable pinned Yarn
+        run: corepack enable
 
       - name: Run System Tests
         env:

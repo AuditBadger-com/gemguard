@@ -71,7 +71,7 @@ class BaselineService
     end
 
     def raw_specs_path
-      Rails.root.join("storage", "specs", "raw")
+      ProxyStorage.path("specs", "raw")
     end
 
     def load_local_specs

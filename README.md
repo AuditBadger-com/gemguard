@@ -1,15 +1,16 @@
 # GemGuard
 
-A self-hosted security proxy for RubyGems that helps development teams protect against supply chain attacks and achieve SOC2 compliance through intelligent dependency management.
+A self-hosted RubyGems proxy that delays new dependency versions, supports explicit approvals and blocks, and caches downloads.
 
 ## What is GemGuard?
 
-GemGuard acts as a transparent proxy between your Bundler and RubyGems.org, adding enterprise-grade security controls without changing your development workflow. Simply replace one line in your Gemfile, and GemGuard automatically:
+GemGuard acts as a transparent proxy between your Bundler and RubyGems.org, adding configurable quarantine rules to your dependency workflow. Simply replace one line in your Gemfile, and GemGuard automatically:
 
 - **Quarantines new gem versions** for 72 hours (configurable) to protect against malicious updates
 - **Caches all dependencies locally** to prevent outages and ensure reproducible builds
-- **Maintains comprehensive audit logs** for SOC2 compliance and security reviews
-- **Alerts on suspicious updates** via email/Slack when new versions are published
+- **Records requests, denied downloads, approvals, blocks, and settings/rule changes** with request IP and user agent
+
+Authentication and email/Slack alerts are not implemented. Quarantine delays availability; it does not scan gems for malicious code.
 
 ## Quick Start
 
@@ -213,8 +214,22 @@ If a version is removed from those resolver-visible files, Bundler does not know
 This means:
 - Bundler never sees actively quarantined or blocked versions during resolution
 - Your database only contains gems your team actually uses
-- Quarantine is based on actual RubyGems publish date
+- Index discoveries start the quarantine clock when first seen; metadata lookups also check upstream publish dates
 - Adding or removing quarantine regenerates filtered specs and compact index data so the resolver view stays in sync
+
+### Approval and rule behavior
+
+Explicit blocks take precedence. Explicit approvals (including lockfile imports) override quarantine rules and survive metadata refreshes. Otherwise, the default quarantine and all matching enabled rules apply. Time rules add a hold measured from discovery, pattern rules match version strings, and manual rules hold matching gems until explicitly approved or the rule is disabled. Rules can apply globally or to one package.
+
+All resolver formats and direct gem/gemspec downloads use the same policy. Policy changes invalidate cached resolver files; bulk changes schedule one rebuild per index type. Global Compact Index rebuilds use cached per-gem data when available and let Bundler revalidate missing info on demand.
+
+### Imports, upstream, and cache integrity
+
+The supported imports are RubyGems specs and `Gemfile.lock`. Failed or malformed baseline downloads do not mark the import complete and can be retried. Reimports preserve explicit blocks and approvals. Select a RubyGems-compatible upstream before importing or caching gems; changing an existing installation's upstream is rejected to avoid mixing repositories.
+
+Artifacts are downloaded into temporary files and moved into the cache only after a successful response. Downloads are checked against an upstream SHA-256 when supplied. If the upstream provides no checksum, the initial download is trusted and its locally calculated SHA-256 is stored for subsequent cache verification. Interrupted downloads and checksum mismatches never replace a usable cache entry.
+
+When upgrading, run `bin/rails db:migrate`. Existing approved rows remain approved, but are not inferred to be explicit overrides because older data did not distinguish automatic and manual approval. Reapprove a version or reimport its lockfile to persist that override.
 
 ### Database Design
 
@@ -266,7 +281,7 @@ GemGuard is designed to work reliably even when RubyGems.org is unavailable:
 When upstream is unavailable, GemGuard:
 - Serves cached gems normally
 - Serves stale index files (adding `X-GemGuard-Stale: true` response header)
-- Returns `502 Bad Gateway` only for gems that were never cached
+- Returns `502 Bad Gateway` when an available, verified artifact cannot be obtained
 
 ## Background Jobs
 
@@ -287,8 +302,8 @@ Jobs are configured in `config/recurring.yml`.
 ### Prerequisites
 
 - Ruby 4.0.7
-- Node.js 25.2.1
-- Yarn
+- Node.js 24.12.0
+- Yarn 4.7.0 (pinned in `package.json`)
 
 ### Setup
 
@@ -321,11 +336,8 @@ PORT=3001 bin/dev
 ### Testing
 
 ```bash
-# Unit tests
-bin/rails test
-
-# System tests (browser automation)
-bin/rails test:system
+# Unit and integration tests, including the real Bundler Compact Index client
+mise exec -- bin/rails test
 ```
 
 ### Code Quality
@@ -338,7 +350,7 @@ bin/brakeman
 bin/bundler-audit
 
 # Code style check
-bin/rubocop
+bundle exec standardrb --no-fix
 ```
 
 ## Rake Tasks

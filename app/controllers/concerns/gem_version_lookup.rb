@@ -4,18 +4,13 @@ module GemVersionLookup
   private
 
   def parse_gem_identifier(filename, extension)
-    name = filename.chomp(extension)
-    parts = name.split("-")
-
-    return nil if parts.size < 2
-
-    version_index = parts.rindex { |p| p.match?(/^\d/) }
-    return nil unless version_index
+    match = /\A([a-zA-Z0-9_.-]+?)-(\d+(?:\.[a-zA-Z0-9]+)*)(?:-([a-zA-Z0-9_.-]+))?\z/.match(filename.delete_suffix(extension))
+    return nil unless match
 
     {
-      name: parts[0...version_index].join("-"),
-      version: parts[version_index],
-      platform: parts[(version_index + 1)..].join("-").presence || "ruby"
+      name: match[1],
+      version: match[2],
+      platform: match[3] || "ruby"
     }
   end
 
@@ -34,7 +29,7 @@ module GemVersionLookup
     gem_info = RubygemsClient.fetch_gem_info(parsed[:name])
     return nil unless gem_info
 
-    version_info = RubygemsClient.fetch_version_info(parsed[:name], parsed[:version])
+    version_info = RubygemsClient.fetch_version_info(parsed[:name], parsed[:version], parsed[:platform])
     return nil unless version_info
 
     create_gem_version(parsed, gem_info, version_info)
@@ -64,6 +59,7 @@ module GemVersionLookup
     gem_package.versions.create!(
       version: parsed[:version],
       platform: parsed[:platform],
+      checksum: version_info["sha"],
       published_at: published_at,
       first_seen_at: Time.current,
       status: is_quarantined ? :quarantined : :approved
@@ -76,8 +72,10 @@ module GemVersionLookup
     if gem_version.nil?
       head :not_found
     elsif gem_version.blocked?
+      AuditLog.log_admin(action: "download_blocked", gem_name: gem_version.gem_name, version: gem_version.version, request: request)
       head :forbidden
     elsif gem_version.actively_quarantined?
+      AuditLog.log_admin(action: "download_quarantined", gem_name: gem_version.gem_name, version: gem_version.version, request: request)
       response.headers["Retry-After"] = "300"
       render plain: "Gem #{gem_version.gem_package} in version #{gem_version} is quarantined. Re-run bundle install to refresh specs.",
         status: :service_unavailable

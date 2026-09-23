@@ -10,7 +10,7 @@
 #
 # It's strongly recommended that you check this file into your version control system.
 
-ActiveRecord::Schema[8.1].define(version: 2025_12_26_234033) do
+ActiveRecord::Schema[8.1].define(version: 2026_09_22_200000) do
   create_table "audit_logs", force: :cascade do |t|
     t.string "action", null: false
     t.string "bundle_version"
@@ -42,6 +42,7 @@ ActiveRecord::Schema[8.1].define(version: 2025_12_26_234033) do
     t.datetime "cached_at"
     t.string "checksum"
     t.datetime "created_at", null: false
+    t.boolean "explicitly_approved", default: false, null: false
     t.integer "file_size"
     t.datetime "first_seen_at", null: false
     t.integer "gem_package_id", null: false

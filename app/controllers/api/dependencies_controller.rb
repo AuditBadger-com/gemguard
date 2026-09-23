@@ -22,16 +22,7 @@ module Api
     end
 
     def filter_dependencies(dependencies)
-      blocked_set = GemVersion.blocked
-        .joins(:gem_package)
-        .pluck("gem_packages.name", :version, :platform)
-        .to_set
-
-      quarantined_set = QuarantinedVersion.active
-        .pluck(:name, :version, :platform)
-        .to_set
-
-      excluded_set = blocked_set | quarantined_set
+      policy = AvailabilityPolicy.new
 
       dependencies.reject do |dependency|
         name = dependency["name"] || dependency[:name]
@@ -39,7 +30,7 @@ module Api
         platform = dependency["platform"] || dependency[:platform]
         platform = platform.to_s.presence || "ruby"
 
-        excluded_set.include?([name, version.to_s, platform])
+        policy.excluded?(name, version.to_s, platform)
       end
     end
 
@@ -56,7 +47,7 @@ module Api
       end
 
       if recent_versions.any?
-        QuarantinedVersion.upsert_all(
+        QuarantinedVersion.insert_all(
           recent_versions,
           unique_by: [:name, :version, :platform]
         )
@@ -75,7 +66,7 @@ module Api
         name: gem_name,
         version: version_info["number"].to_s,
         platform: version_info["platform"].presence || "ruby",
-        first_seen_at: now,
+        first_seen_at: published_at,
         created_at: now,
         updated_at: now
       }

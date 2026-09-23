@@ -12,6 +12,7 @@ class GemVersion < ApplicationRecord
   # persist a QuarantinedVersion row because that table is what filtered specs
   # and compact index generation consult.
   after_commit :ensure_quarantined_version_exists, on: [:create, :update], if: :quarantined?
+  after_commit :refresh_resolver_metadata, if: -> { saved_change_to_explicitly_approved? || (saved_change_to_status? && !saved_change_to_id?) || blocked? }
 
   scope :cached, -> { where.not(cached_at: nil) }
 
@@ -42,19 +43,32 @@ class GemVersion < ApplicationRecord
   end
 
   def actively_quarantined?
-    # Check QuarantinedVersion first because manual quarantine/block actions may
-    # intentionally diverge from the GemVersion status enum.
-    return true if QuarantinedVersion.quarantined?(gem_name, version, platform)
+    !blocked? && AvailabilityPolicy.new.excluded?(gem_name, version, platform, record: self)
+  end
 
-    # Fall back to the GemVersion status for recently discovered versions that
-    # have not been explicitly removed from quarantine yet.
-    return false unless quarantined?
-    return false if published_at.nil?
+  def approve!
+    ResolverMetadataInvalidator.batch do
+      transaction do
+        update!(status: :approved, explicitly_approved: true)
+        QuarantinedVersion.where(name: gem_name, version: version, platform: platform).destroy_all
+      end
+    end
+  end
 
-    published_at > Setting.quarantine_period.ago
+  def block!
+    ResolverMetadataInvalidator.batch do
+      update!(status: :blocked, explicitly_approved: false)
+      QuarantinedVersion.find_or_create_by!(name: gem_name, version: version, platform: platform) do |record|
+        record.first_seen_at = Time.current
+      end
+    end
   end
 
   private
+
+  def refresh_resolver_metadata
+    ResolverMetadataInvalidator.refresh!(gem_names: [gem_name])
+  end
 
   def ensure_quarantined_version_exists
     QuarantinedVersion.find_or_create_by!(

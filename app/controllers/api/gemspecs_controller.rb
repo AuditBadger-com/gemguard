@@ -21,14 +21,17 @@ module Api
     def serve_gemspec(gem_version, gemspec_file)
       local_path = specs_path.join("quick", gemspec_file)
 
+      return serve_uncached(gem_version) unless Setting.cache_gems?
+
       unless File.exist?(local_path)
         success = download_gemspec(gem_version, local_path)
         unless success
-          stream_from_upstream(gem_version)
+          head :bad_gateway
           return
         end
       end
 
+      AuditLog.log_gemspec_request(gem_name: gem_version.gem_name, version: gem_version.version, request: request)
       send_file local_path, type: "application/x-deflate", disposition: "inline"
     end
 
@@ -43,23 +46,15 @@ module Api
       RubygemsClient.download_file(url, local_path)
     end
 
-    def stream_from_upstream(gem_version)
-      upstream = Setting.upstream_source
-      url = "#{upstream}/quick/Marshal.4.8/#{gem_version.gemspec_file_name}"
+    def serve_uncached(gem_version)
+      url = "#{Setting.upstream_source}/quick/Marshal.4.8/#{gem_version.gemspec_file_name}"
+      upstream = HTTParty.get(url, timeout: 30)
+      return head :bad_gateway unless upstream.success?
 
-      response = HTTParty.get(url, timeout: 30)
-
-      if response.success?
-        temp_path = Rails.root.join("tmp", "gemspecs", gem_version.gemspec_file_name)
-        FileUtils.mkdir_p(File.dirname(temp_path))
-        File.binwrite(temp_path, response.body)
-
-        send_file temp_path, type: "application/x-deflate", disposition: "inline"
-      else
-        head :bad_gateway
-      end
+      AuditLog.log_gemspec_request(gem_name: gem_version.gem_name, version: gem_version.version, request: request)
+      send_data upstream.body, type: "application/x-deflate", disposition: "inline"
     rescue => e
-      Rails.logger.error("Failed to stream gemspec: #{e.message}")
+      Rails.logger.error("Failed to fetch gemspec: #{e.class}")
       head :bad_gateway
     end
   end

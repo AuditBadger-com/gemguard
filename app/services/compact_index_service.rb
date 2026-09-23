@@ -10,6 +10,10 @@ class CompactIndexService
       new.sync_info(gem_name)
     end
 
+    def regenerate_info(gem_name)
+      new.regenerate_info(gem_name)
+    end
+
     def sync_names
       new.sync_names
     end
@@ -19,11 +23,11 @@ class CompactIndexService
     end
 
     def storage_path
-      Rails.root.join("storage", "compact_index")
+      ProxyStorage.path("compact_index")
     end
 
     def raw_storage_path
-      Rails.root.join("storage", "compact_index", "raw")
+      ProxyStorage.path("compact_index", "raw")
     end
   end
 
@@ -31,19 +35,21 @@ class CompactIndexService
     upstream_url = "#{Setting.upstream_source}/versions"
     response = fetch_with_etag(upstream_url, raw_versions_path)
 
-    return false unless response
+    return regenerate_versions unless response
 
-    if response.is_a?(String)
-      # Got new content - save raw and filter
-      track_new_versions_from_compact_index(response, previous_versions_entries)
-      write_file(raw_versions_path, response)
-      filtered = filter_versions(response)
-      write_file(versions_path, filtered)
-    elsif File.exist?(raw_versions_path)
-      # 304 Not Modified - re-filter from raw (quarantine status may have changed)
-      raw_content = File.read(raw_versions_path)
-      filtered = filter_versions(raw_content)
-      write_file(versions_path, filtered)
+    ResolverMetadataInvalidator.synchronize do
+      @policy = nil
+      if response.is_a?(String)
+        validate_index!(response)
+        track_new_versions_from_compact_index(response, previous_versions_entries)
+        write_file(raw_versions_path, response)
+        write_file(versions_path, filter_versions(response))
+      elsif File.exist?(raw_versions_path)
+        write_file(versions_path, filter_versions(File.read(raw_versions_path)))
+        FileUtils.touch(raw_versions_path)
+      else
+        return false
+      end
     end
 
     true
@@ -55,9 +61,11 @@ class CompactIndexService
   def regenerate_versions
     return false unless File.exist?(raw_versions_path)
 
-    raw_content = File.read(raw_versions_path)
-    filtered = filter_versions(raw_content)
-    write_file(versions_path, filtered)
+    ResolverMetadataInvalidator.synchronize do
+      @policy = nil
+      raw_content = File.read(raw_versions_path)
+      write_file(versions_path, filter_versions(raw_content))
+    end
 
     Rails.logger.info("CompactIndexService: Regenerated versions from raw cache")
     true
@@ -67,7 +75,10 @@ class CompactIndexService
   end
 
   def sync_info(gem_name)
-    return false unless sync_versions
+    # A warm versions snapshot is shared by all per-gem requests.
+    unless File.exist?(raw_versions_path) && File.mtime(raw_versions_path) > Setting.sync_interval_minutes.minutes.ago
+      return false unless sync_versions || File.exist?(raw_versions_path)
+    end
 
     upstream_url = "#{Setting.upstream_source}/info/#{gem_name}"
     info_file_path = info_path(gem_name)
@@ -75,24 +86,38 @@ class CompactIndexService
 
     response = fetch_with_etag(upstream_url, raw_info_file_path)
 
-    return false unless response
+    unless response
+      return regenerate_info(gem_name) && :stale
+    end
 
-    if response.is_a?(String)
-      # Got new content - save raw and filter
-      write_file(raw_info_file_path, response)
-      filtered = filter_info(gem_name, response)
-      write_file(info_file_path, filtered)
-    elsif File.exist?(raw_info_file_path)
-      # 304 Not Modified - re-filter from raw (quarantine status may have changed)
-      raw_content = File.read(raw_info_file_path)
-      filtered = filter_info(gem_name, raw_content)
-      write_file(info_file_path, filtered)
+    ResolverMetadataInvalidator.synchronize do
+      @policy = nil
+      if response.is_a?(String)
+        validate_index!(response)
+        write_file(raw_info_file_path, response)
+        write_file(info_file_path, filter_info(gem_name, response))
+      elsif File.exist?(raw_info_file_path)
+        write_file(info_file_path, filter_info(gem_name, File.read(raw_info_file_path)))
+      else
+        return false
+      end
     end
 
     true
   rescue => e
     Rails.logger.error("CompactIndexService#sync_info(#{gem_name}) failed: #{e.message}")
-    false
+    regenerate_info(gem_name) && :stale
+  end
+
+  def regenerate_info(gem_name)
+    path = raw_info_path(gem_name)
+    return false unless File.file?(path)
+
+    ResolverMetadataInvalidator.synchronize do
+      @policy = nil
+      write_file(info_path(gem_name), filter_info(gem_name, File.read(path)))
+    end
+    true
   end
 
   def sync_names
@@ -115,8 +140,7 @@ class CompactIndexService
     headers = {}
 
     if File.exist?(local_path)
-      etag_path = "#{local_path}.etag"
-      headers["If-None-Match"] = File.read(etag_path) if File.exist?(etag_path)
+      headers["If-None-Match"] = %("#{Digest::MD5.file(local_path).hexdigest}")
     end
 
     response = HTTParty.get(url, headers: headers, timeout: 120)
@@ -124,11 +148,6 @@ class CompactIndexService
     if response.code == 304
       :not_modified
     elsif response.success?
-      # Save ETag for future requests
-      if response.headers["etag"]
-        FileUtils.mkdir_p(File.dirname(local_path))
-        File.write("#{local_path}.etag", response.headers["etag"])
-      end
       response.body
     else
       Rails.logger.warn("Compact index fetch failed: #{url} returned #{response.code}")
@@ -136,167 +155,82 @@ class CompactIndexService
     end
   end
 
-  def filter_versions(content)
-    excluded = load_excluded_versions
-    return content if excluded.empty?
-
-    lines = content.lines
-    header_end = lines.index { |l| l.strip == "---" }
-
-    if header_end
-      header = lines[0..header_end]
-      body = lines[(header_end + 1)..]
-    else
-      header = []
-      body = lines
-    end
-
-    filtered_body = body.filter_map do |line|
-      filter_versions_line(line, excluded)
-    end
-
-    (header + filtered_body).join
+  def validate_index!(content)
+    raise ArgumentError, "Invalid compact index" unless content.lines.any? { |line| line.strip == "---" }
   end
 
-  def filter_versions_line(line, excluded)
-    return line if line.strip.empty? || line.start_with?("#")
+  def policy
+    @policy ||= AvailabilityPolicy.new
+  end
 
-    parts = line.split(" ")
-    return line if parts.size < 2
+  def filter_versions(content)
+    lines = content.lines
+    header_end = lines.index { |line| line.strip == "---" }
+    header = header_end ? lines[0..header_end].join : ""
+    entries = {}
+    body_lines(content).each do |line|
+      name, tokens, checksum = line.split(" ", 3)
+      next unless tokens
 
-    gem_name = parts[0]
-    versions_str = parts[1]
+      entry = entries[name] ||= {tokens: Set.new}
+      tokens.split(",").each do |token|
+        token.start_with?("-") ? entry[:tokens].delete(token.delete_prefix("-")) : entry[:tokens].add(token)
+      end
+      entry[:checksum] = checksum.to_s.strip
+    end
 
-    # Check if any versions of this gem are quarantined
-    gem_excluded = excluded[gem_name]
-    return line unless gem_excluded&.any?
+    body = entries.filter_map do |name, entry|
+      tokens = entry[:tokens].reject { |token| policy.excluded?(name, *parse_version_token(token)) }
+      next if tokens.empty?
 
-    # Filter out quarantined versions
-    versions = versions_str.split(",")
-    filtered_versions = versions.reject { |version_token| excluded_version_token?(gem_excluded, version_token) }
-
-    return nil if filtered_versions.empty?
-
-    filtered_checksum = filtered_info_checksum(gem_name)
-    return nil unless filtered_checksum
-
-    line_ending = line.end_with?("\n") ? "\n" : ""
-    "#{gem_name} #{filtered_versions.join(",")} #{filtered_checksum}#{line_ending}"
+      checksum = if tokens.size == entry[:tokens].size
+        entry[:checksum]
+      else
+        filtered_info_checksum(name, entry[:checksum])
+      end
+      # An empty checksum is supported by Bundler: it revalidates /info on demand.
+      # This avoids fetching info for every quarantined gem during global rebuilds.
+      "#{name} #{tokens.join(",")} #{checksum}\n"
+    end
+    header + body.join
   end
 
   def filter_info(gem_name, content)
-    excluded = load_excluded_versions[gem_name]
-    return content unless excluded&.any?
-
     lines = content.lines
-    header_end = lines.index { |l| l.strip == "---" }
-
-    if header_end
-      header = lines[0..header_end]
-      body = lines[(header_end + 1)..]
-    else
-      header = []
-      body = lines
-    end
-
-    filtered_body = body.reject do |line|
-      next false if line.strip.empty? || line.start_with?("#")
-
-      # First part of line is version (possibly with platform)
-      version_part = line.split(" ").first
-      next false unless version_part
-
-      excluded_version_token?(excluded, version_part)
-    end
-
-    (header + filtered_body).join
+    header_end = lines.index { |line| line.strip == "---" }
+    header = header_end ? lines[0..header_end] : []
+    body = header_end ? lines[(header_end + 1)..] : lines
+    (header + body.reject do |line|
+      token = line.split(" ").first
+      token && policy.excluded?(gem_name, *parse_version_token(token))
+    end).join
   end
 
-  def excluded_version_token?(excluded_versions, version_token)
-    excluded_versions.any? do |version, platform|
-      version_token == if platform == "ruby"
-        version
-      else
-        "#{version}-#{platform}"
-      end
-    end
-  end
+  def filtered_info_checksum(gem_name, upstream_checksum)
+    path = raw_info_path(gem_name)
+    return "" unless File.file?(path)
+    raw = File.read(path)
+    return "" unless Digest::MD5.hexdigest(raw) == upstream_checksum
 
-  def filtered_info_checksum(gem_name)
-    @filtered_info_checksums ||= {}
-    return @filtered_info_checksums[gem_name] if @filtered_info_checksums.key?(gem_name)
-
-    raw_content = ensure_raw_info_content(gem_name)
-    unless raw_content
-      Rails.logger.warn("CompactIndexService: Could not load raw info for #{gem_name}, omitting from filtered versions")
-      @filtered_info_checksums[gem_name] = nil
-      return nil
-    end
-
-    filtered_content = filter_info(gem_name, raw_content)
-    write_file(info_path(gem_name), filtered_content)
-
-    @filtered_info_checksums[gem_name] = Digest::MD5.hexdigest(filtered_content)
-  end
-
-  def ensure_raw_info_content(gem_name)
-    raw_path = raw_info_path(gem_name)
-    return File.read(raw_path) if File.exist?(raw_path)
-
-    upstream_url = "#{Setting.upstream_source}/info/#{gem_name}"
-    response = fetch_with_etag(upstream_url, raw_path)
-
-    case response
-    when String
-      write_file(raw_path, response)
-      response
-    when :not_modified
-      File.exist?(raw_path) ? File.read(raw_path) : nil
-    end
-  end
-
-  def load_excluded_versions
-    @excluded_versions ||= begin
-      result = Hash.new { |h, k| h[k] = Set.new }
-
-      QuarantinedVersion.active.find_each do |qv|
-        result[qv.name] << [qv.version, qv.platform]
-      end
-
-      GemVersion.blocked.joins(:gem_package).find_each do |gem_version|
-        result[gem_version.gem_package.name] << [gem_version.version, gem_version.platform]
-      end
-
-      result
-    end
+    filtered = filter_info(gem_name, raw)
+    write_file(info_path(gem_name), filtered)
+    Digest::MD5.hexdigest(filtered)
   end
 
   def track_new_versions_from_compact_index(current_content, previous_entries)
-    return unless previous_entries&.any?
-    return if within_baseline_grace_period?
+    return if previous_entries.nil?
 
-    current_entries = parse_versions_entries(current_content)
-    new_entries = current_entries - previous_entries
+    new_entries = parse_versions_entries(current_content) - previous_entries
     return if new_entries.empty?
 
     now = Time.current
     records = new_entries.map do |name, version, platform|
-      {
-        name: name,
-        version: version,
-        platform: platform,
-        first_seen_at: now,
-        created_at: now,
-        updated_at: now
-      }
+      {name: name, version: version, platform: platform, first_seen_at: now, created_at: now, updated_at: now}
     end
-
-    QuarantinedVersion.upsert_all(records, unique_by: [:name, :version, :platform])
-    ResolverMetadataInvalidator.invalidate!(gem_names: new_entries.map(&:first).uniq, compact: false)
+    QuarantinedVersion.insert_all(records, unique_by: [:name, :version, :platform])
+    ResolverMetadataInvalidator.invalidate!(gem_names: new_entries.map(&:first).uniq)
     enqueue_metadata_refresh_for_tracked_gems(new_entries)
-    @excluded_versions = nil
-
-    Rails.logger.info("CompactIndexService: Added #{records.size} compact index versions to quarantine")
+    @policy = nil
   end
 
   def previous_versions_entries
@@ -306,35 +240,32 @@ class CompactIndexService
   end
 
   def legacy_specs_entries
-    entries = Set.new
+    return nil unless LEGACY_SPEC_FILES.any? { |filename| File.file?(ProxyStorage.path("specs", "raw", filename)) }
 
-    LEGACY_SPEC_FILES.each do |filename|
-      path = Rails.root.join("storage", "specs", "raw", filename)
+    LEGACY_SPEC_FILES.each_with_object(Set.new) do |filename, entries|
+      path = ProxyStorage.path("specs", "raw", filename)
       next unless File.exist?(path)
 
       RubygemsClient.parse_specs(File.binread(path)).each do |name, version, platform|
-        entries << [name, version.to_s, normalize_platform(platform)]
+        entries << [name, version.to_s, platform.to_s.presence || "ruby"]
       end
     end
-
-    entries
   end
 
   def parse_versions_entries(content)
     entries = Set.new
     body_lines(content).each do |line|
-      next if line.strip.empty? || line.start_with?("#")
+      name, tokens = line.split(" ")
+      next unless tokens
 
-      parts = line.split(" ")
-      next if parts.size < 2
-
-      name = parts[0]
-      parts[1].split(",").each do |version_token|
-        version, platform = parse_version_token(version_token)
-        entries << [name, version, platform]
+      tokens.split(",").each do |token|
+        if token.start_with?("-")
+          entries.delete([name, *parse_version_token(token.delete_prefix("-"))])
+        else
+          entries.add([name, *parse_version_token(token)])
+        end
       end
     end
-
     entries
   end
 
@@ -344,28 +275,9 @@ class CompactIndexService
     header_end ? lines[(header_end + 1)..] : lines
   end
 
-  def parse_version_token(version_token)
-    token = version_token.to_s.strip
-
-    platform = known_platforms.find { |candidate| token.end_with?("-#{candidate}") }
-    return [token.delete_suffix("-#{platform}"), platform] if platform
-
-    [token, "ruby"]
-  end
-
-  def normalize_platform(platform)
-    platform.to_s.presence || "ruby"
-  end
-
-  def known_platforms
-    @known_platforms ||= %w[
-      x86_64-linux x86_64-linux-gnu x86_64-linux-musl
-      aarch64-linux aarch64-linux-gnu aarch64-linux-musl
-      arm-linux arm-linux-gnu arm-linux-musl
-      x86_64-darwin arm64-darwin
-      x64-mingw32 x64-mingw-ucrt
-      java jruby
-    ]
+  def parse_version_token(token)
+    version, platform = token.split("-", 2)
+    [version, platform || "ruby"]
   end
 
   def enqueue_metadata_refresh_for_tracked_gems(entries)
@@ -376,19 +288,8 @@ class CompactIndexService
     RefreshGemMetadataJob.perform_later(tracked_names)
   end
 
-  def within_baseline_grace_period?
-    baseline_imported_at = Setting.get(:baseline_imported_at)
-    return false unless baseline_imported_at
-
-    imported_at = Time.parse(baseline_imported_at)
-    Time.current < imported_at + SyncSpecsJob::BASELINE_GRACE_PERIOD
-  rescue ArgumentError
-    false
-  end
-
   def write_file(path, content)
-    FileUtils.mkdir_p(File.dirname(path))
-    File.write(path, content)
+    AtomicFile.write(path, content)
   end
 
   def versions_path

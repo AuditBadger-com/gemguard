@@ -55,30 +55,30 @@ module SpecsTestHelper
 
   def restore_specs_paths!
     SyncSpecsJob.class_eval do
-      define_method(:raw_specs_path) { Rails.root.join("storage", "specs", "raw") }
-      define_method(:filtered_specs_path) { Rails.root.join("storage", "specs") }
+      define_method(:raw_specs_path) { ProxyStorage.path("specs", "raw") }
+      define_method(:filtered_specs_path) { ProxyStorage.path("specs") }
     end
 
     RegenerateFilteredSpecsJob.class_eval do
-      define_method(:raw_specs_path) { Rails.root.join("storage", "specs", "raw") }
-      define_method(:filtered_specs_path) { Rails.root.join("storage", "specs") }
+      define_method(:raw_specs_path) { ProxyStorage.path("specs", "raw") }
+      define_method(:filtered_specs_path) { ProxyStorage.path("specs") }
     end
 
     SpecsBaselineImporter.class_eval do
-      define_singleton_method(:raw_specs_path) { Rails.root.join("storage", "specs", "raw") }
-      define_singleton_method(:filtered_specs_path) { Rails.root.join("storage", "specs") }
+      define_singleton_method(:raw_specs_path) { ProxyStorage.path("specs", "raw") }
+      define_singleton_method(:filtered_specs_path) { ProxyStorage.path("specs") }
     end
 
     Api::SpecsController.class_eval do
-      define_method(:filtered_specs_path) { Rails.root.join("storage", "specs") }
+      define_method(:filtered_specs_path) { ProxyStorage.path("specs") }
     end
 
     SpecsAvailabilityService.class_eval do
-      define_singleton_method(:raw_specs_path) { Rails.root.join("storage", "specs", "raw") }
+      define_singleton_method(:raw_specs_path) { ProxyStorage.path("specs", "raw") }
     end
 
     BaselineService.class_eval do
-      define_singleton_method(:raw_specs_path) { Rails.root.join("storage", "specs", "raw") }
+      define_singleton_method(:raw_specs_path) { ProxyStorage.path("specs", "raw") }
     end
   end
 

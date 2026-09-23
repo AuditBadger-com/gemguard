@@ -69,8 +69,8 @@ namespace :baseline do
 
     puts ""
     puts "Storage:"
-    raw_path = Rails.root.join("storage", "specs", "raw")
-    filtered_path = Rails.root.join("storage", "specs")
+    raw_path = ProxyStorage.path("specs", "raw")
+    filtered_path = ProxyStorage.path("specs")
 
     %w[specs.4.8.gz latest_specs.4.8.gz prerelease_specs.4.8.gz].each do |file|
       raw_file = raw_path.join(file)
@@ -95,7 +95,7 @@ namespace :baseline do
 
     puts "Generating baseline export to #{output_path}..."
 
-    if File.exist?(Rails.root.join("storage", "specs", "raw", "specs.4.8.gz"))
+    if File.exist?(ProxyStorage.path("specs", "raw", "specs.4.8.gz"))
       count = BaselineService.generate_baseline_from_local(output_path)
       puts "Done! Exported #{count} gem versions from local specs."
     else

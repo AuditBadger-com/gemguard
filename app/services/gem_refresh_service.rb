@@ -9,8 +9,10 @@ class GemRefreshService
   end
 
   def call
-    refresh_gem_info
-    refresh_versions
+    ResolverMetadataInvalidator.batch do
+      refresh_gem_info
+      refresh_versions
+    end
 
     errors.empty?
   end
@@ -53,7 +55,7 @@ class GemRefreshService
 
   def fetch_versions
     response = HTTParty.get(
-      "https://rubygems.org/api/v1/versions/#{gem_package.name}.json",
+      "#{Setting.upstream_source}/api/v1/versions/#{gem_package.name}.json",
       timeout: 30,
       headers: {"User-Agent" => "GemGuard/1.0"}
     )
@@ -81,6 +83,7 @@ class GemRefreshService
 
     if existing
       update_attrs = {}
+      update_attrs[:checksum] = version_info["sha"] if version_info["sha"].present?
       update_attrs[:published_at] = published_at if published_at && existing.published_at != published_at
       existing.update!(update_attrs) if update_attrs.any?
       reconcile_quarantine_state!(existing, published_at)
@@ -92,6 +95,7 @@ class GemRefreshService
       gem_version = gem_package.versions.create!(
         version: version,
         platform: platform,
+        checksum: version_info["sha"],
         published_at: published_at,
         first_seen_at: Time.current,
         status: status
@@ -115,6 +119,7 @@ class GemRefreshService
   end
 
   def reconcile_quarantine_state!(gem_version, published_at)
+    return if gem_version.explicitly_approved?
     return unless published_at
 
     quarantine_record = QuarantinedVersion.find_by(

@@ -3,7 +3,7 @@ FactoryBot.define do
     gem_package
     sequence(:version) { |n| "#{n}.0.0" }
     platform { "ruby" }
-    checksum { SecureRandom.hex(32) }
+    checksum { nil }
     published_at { 1.year.ago }
     first_seen_at { 1.week.ago }
     status { :approved }

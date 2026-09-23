@@ -34,12 +34,9 @@ module Api
       # Mark the gem as tracked when it's actually downloaded
       gem_version.gem_package.track!
 
-      unless File.exist?(local_path)
-        success = download_gem(gem_version, local_path)
-        unless success
-          stream_from_upstream(gem_version)
-          return
-        end
+      return serve_uncached(gem_version) unless Setting.cache_gems?
+      unless verified_cache?(gem_version, local_path)
+        return head(:bad_gateway) unless download_gem(gem_version, local_path)
       end
 
       AuditLog.log_download(gem_name: gem_version.gem_name, version: gem_version.version, request: request)
@@ -53,34 +50,30 @@ module Api
       upstream = Setting.upstream_source
       url = "#{upstream}/gems/#{gem_version.gem_file_name}"
 
-      success = RubygemsClient.download_file(url, local_path)
+      success = RubygemsClient.download_file(url, local_path, checksum: gem_version.checksum)
 
       if success && File.exist?(local_path)
-        gem_version.update!(cached_at: Time.current, file_size: File.size(local_path))
+        gem_version.update!(cached_at: Time.current, file_size: File.size(local_path), checksum: Digest::SHA256.file(local_path).hexdigest)
       end
 
       success
     end
 
-    def stream_from_upstream(gem_version)
-      upstream = Setting.upstream_source
-      url = "#{upstream}/gems/#{gem_version.gem_file_name}"
+    def verified_cache?(gem_version, path)
+      gem_version.cached? && gem_version.checksum.present? && File.file?(path) &&
+        Digest::SHA256.file(path).hexdigest == gem_version.checksum
+    end
 
-      response = HTTParty.get(url, timeout: 120)
-
-      if response.success?
-        temp_path = Rails.root.join("tmp", "gems", gem_version.gem_file_name)
-        FileUtils.mkdir_p(File.dirname(temp_path))
-        File.binwrite(temp_path, response.body)
+    def serve_uncached(gem_version)
+      Tempfile.create(["gemguard-", ".gem"], Rails.root.join("tmp")) do |file|
+        url = "#{Setting.upstream_source}/gems/#{gem_version.gem_file_name}"
+        return head(:bad_gateway) unless RubygemsClient.download_file(url, file.path, checksum: gem_version.checksum)
 
         AuditLog.log_download(gem_name: gem_version.gem_name, version: gem_version.version, request: request)
-        send_file temp_path, type: "application/octet-stream", disposition: "attachment"
-      else
-        head :bad_gateway
+        send_data File.binread(file.path), type: "application/octet-stream", disposition: "attachment"
+      ensure
+        FileUtils.rm_f("#{file.path}.lock") if file.path
       end
-    rescue => e
-      Rails.logger.error("Failed to stream gem: #{e.message}")
-      head :bad_gateway
     end
 
     def set_gem_headers(gem_version, path)
